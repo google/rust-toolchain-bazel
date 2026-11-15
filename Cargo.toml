@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = [
+    "cargo-to-bazel"
+]
+
+[workspace.package]
+description = "Tools supporting Bazel builds of the Rust toolchain."
+version = "0.1.0"
+edition = "2024"
