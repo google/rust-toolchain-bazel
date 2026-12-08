@@ -18,14 +18,51 @@ module(name = "rust-toolchain-bazel")
 # Rust
 ###############################################################################
 
-# We use copybara to generate the Bazel BUILD files for the Rust toolchain.
-# see: https://registry.bazel.build/modules/copybara/
-# TODO: There have been a number of releases to copybara since 2025-07-28, why
-# are those not reflected in the bazel integration?
-bazel_dep(name = "copybara", version = "0.0.0-20250728-6672ce2")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+# Matches rules_rust 0.75.0's DEFAULT_NIGHTLY_VERSION (with built-in SHA-256
+# checksums in known_shas.bzl). Bump to track rust-raw's src/stage0 once deeper
+# compiler crates require newer unstable features.
+RUST_NIGHTLY_VERSION = "nightly/2026-10-15"
+
+# Register a nightly Rust toolchain (compiler/* uses Rust 2024 and unstable
+# flags). Selected via `--@rules_rust//rust/toolchain/channel=nightly` in
+# `.bazelrc`.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = [RUST_NIGHTLY_VERSION],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+# Host cargo/rustc binaries used by the repo extension to bootstrap and run
+# cargo-to-bazel without depending on a system Rust installation.
+rust_host_tools = use_extension("@rules_rust//rust:extensions.bzl", "rust_host_tools")
+rust_host_tools.host_tools(
+    name = "rust_toolchain_host_tools",
+    version = RUST_NIGHTLY_VERSION,
+)
+use_repo(rust_host_tools, "rust_toolchain_host_tools")
+
+# Load a repository for the raw rust-lang/rust checkout, pre-overlay.
 bazel_dep(name = "rust-raw")
 git_override(
     module_name = "rust-raw",
     build_file_content = "# empty",
+    # HEAD of rust-lang/rust `main` as of 2026-12-08.
+    commit = "09e67dfc19331dec967c6496fb1d0f1fee63d825",
+    patch_strip = 1,
+    patches = ["//bazel:rust_raw_module.patch"],
     remote = "https://github.com/rust-lang/rust.git",
 )
+
+# Overlay manual BUILD files and run cargo-to-bazel to produce @rust-toolchain.
+rust_toolchain = use_extension("//bazel:rust_toolchain.bzl", "rust_toolchain")
+rust_toolchain.configure(
+    # Start with a zero-dependency leaf crate; expand as third-party deps and
+    # compiler-specific build configuration are wired up.
+    targets = ["rustc_error_codes"],
+)
+use_repo(rust_toolchain, "rust-toolchain")

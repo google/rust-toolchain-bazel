@@ -21,10 +21,9 @@ max_width = 100
 use_small_heuristics = "Max"
 newline_style = "Unix"
 
-# The following options from the Google Rust Style Guide are currently unstable
-# in rustfmt and require nightly (`cargo +nightly fmt`). Uncomment them if this
-# repository standardizes on nightly rustfmt:
-#
-# imports_granularity = "Module"
-# hex_literal_case = "Lower"
-# format_macro_matchers = true
+# Additional options from the Google Rust Style Guide requiring nightly rustfmt
+# (`cargo +nightly fmt`) for unstable options (`imports_granularity` and
+# `format_macro_matchers`).
+imports_granularity = "Module"
+hex_literal_case = "Lower"
+format_macro_matchers = true
