@@ -1,0 +1,10 @@
+[package]
+name = "core_lib"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+external-helper = { path = "../../../external_dep" }
+macros = { path = "../macros" }
+renamed_util = { package = "extra_util", path = "../extra_util" }
+util_lib = { path = "../util_lib" }

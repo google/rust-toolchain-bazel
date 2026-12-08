@@ -1,0 +1,7 @@
+[package]
+name = "overlay_lib"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+overlay_dep = { path = "../overlay_dep" }

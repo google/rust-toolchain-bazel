@@ -1,0 +1,7 @@
+[package]
+name = "second_root"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+util_lib = { path = "../util_lib" }

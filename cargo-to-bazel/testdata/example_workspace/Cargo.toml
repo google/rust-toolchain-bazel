@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/app",
+    "crates/core_lib",
+    "crates/extra_util",
+    "crates/macros",
+    "crates/overlay_dep",
+    "crates/overlay_lib",
+    "crates/second_root",
+    "crates/test_only",
+    "crates/unreferenced",
+    "crates/util_lib",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"

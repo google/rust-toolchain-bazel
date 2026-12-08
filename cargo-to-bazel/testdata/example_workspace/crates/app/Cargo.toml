@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+core_lib = { path = "../core_lib" }
+overlay_lib = { path = "../overlay_lib" }
+
+[dev-dependencies]
+test_only = { path = "../test_only" }

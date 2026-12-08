@@ -1,0 +1,4 @@
+[package]
+name = "extra_util"
+version.workspace = true
+edition.workspace = true
