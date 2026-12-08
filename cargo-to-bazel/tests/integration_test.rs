@@ -112,6 +112,8 @@ fn exports_dependency_graph_for_requested_targets() {
 
 rust_binary(
     name = "app",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
     deps = [
         "//crates/core_lib:core_lib",
         "//crates/overlay_lib:overlay_lib",
@@ -129,9 +131,11 @@ rust_binary(
 
 rust_library(
     name = "core_lib",
+    srcs = glob(["src/**/*.rs"]),
     aliases = {
         "//crates/extra_util:extra_util": "renamed_util",
     },
+    edition = "2024",
     proc_macro_deps = [
         "//crates/macros:macros",
     ],
@@ -153,6 +157,8 @@ rust_library(
 
 rust_proc_macro(
     name = "macros",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
     deps = [
         "//crates/util_lib:util_lib",
     ],
@@ -169,6 +175,8 @@ rust_proc_macro(
 
 rust_library(
     name = "util_lib",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
 )
 "#
         ),
@@ -182,6 +190,8 @@ rust_library(
 
 rust_library(
     name = "extra_util",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
 )
 "#
         ),
@@ -195,6 +205,8 @@ rust_library(
 
 rust_library(
     name = "overlay_dep",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
 )
 "#
         ),
@@ -208,6 +220,8 @@ rust_library(
 
 rust_library(
     name = "second_root",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
     deps = [
         "//crates/util_lib:util_lib",
     ],
@@ -281,5 +295,89 @@ fn unknown_target_fails_with_clear_error() {
     assert!(
         stderr.contains("does_not_exist"),
         "expected stderr to mention missing target name, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn exports_non_standard_crate_root_and_edition() {
+    let crate_dir = TempDir::new("cargo-to-bazel-custom-root-src");
+    let out_dir = TempDir::new("cargo-to-bazel-custom-root-out");
+
+    fs::write(
+        crate_dir.path().join("Cargo.toml"),
+        r#"[workspace]
+
+[package]
+name = "custom_leaf"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "helper"
+path = "src/bin/helper.rs"
+edition = "2024"
+"#,
+    )
+    .expect("failed to write Cargo.toml");
+    fs::write(crate_dir.path().join("lib.rs"), "pub fn value() -> u32 { 1 }\n")
+        .expect("failed to write lib.rs");
+    fs::write(crate_dir.path().join("build.rs"), "fn main() {}\n")
+        .expect("failed to write build.rs");
+    fs::create_dir_all(crate_dir.path().join("src/bin")).expect("failed to create src/bin");
+    fs::write(crate_dir.path().join("src/bin/helper.rs"), "fn main() {}\n")
+        .expect("failed to write helper.rs");
+
+    let output = Command::new(cargo_to_bazel_bin())
+        .arg("--crate_path")
+        .arg(crate_dir.path().join("Cargo.toml"))
+        .arg("--target_name")
+        .arg("custom_leaf")
+        .arg("--output_path")
+        .arg(out_dir.path())
+        .output()
+        .expect("failed to invoke cargo-to-bazel");
+
+    assert!(
+        output.status.success(),
+        "cargo-to-bazel failed with status {:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    assert_eq!(
+        read_build_file(out_dir.path(), ""),
+        format!(
+            "{EXPECTED_HEADER}\n{}",
+            r#"load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+
+rust_library(
+    name = "custom_leaf",
+    srcs = glob(
+        include = ["**/*.rs"],
+        exclude = [
+            "build.rs",
+            "src/bin/**",
+        ],
+    ),
+    crate_root = "lib.rs",
+    edition = "2021",
+)
+
+rust_binary(
+    name = "helper",
+    srcs = glob(["src/bin/**/*.rs"]),
+    crate_root = "src/bin/helper.rs",
+    edition = "2024",
+    deps = [
+        ":custom_leaf",
+    ],
+)
+"#
+        ),
     );
 }
