@@ -1,0 +1,4 @@
+[package]
+name = "overlay_dep"
+version.workspace = true
+edition.workspace = true

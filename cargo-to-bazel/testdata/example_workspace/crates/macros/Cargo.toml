@@ -1,0 +1,10 @@
+[package]
+name = "macros"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+util_lib = { path = "../util_lib" }

@@ -1,0 +1,4 @@
+[package]
+name = "test_only"
+version.workspace = true
+edition.workspace = true

@@ -6,6 +6,5 @@ edition.workspace = true
 anyhow = "1.0.104"
 cargo_metadata = "0.23.1"
 clap = "4.6.7"
-glob = "0.3.4"
 tracing = "0.1"
 tracing-subscriber = "0.3.23"

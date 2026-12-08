@@ -1,7 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "cargo-to-bazel"
+    "cargo-to-bazel",
+]
+exclude = [
+    "cargo-to-bazel/testdata",
 ]
 
 [workspace.package]
