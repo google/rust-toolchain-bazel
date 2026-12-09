@@ -14,6 +14,7 @@
 
 exports_files([
     "BUILD",
+    "cargo-bazel-lock.json",
     "rust_raw_module.patch",
     "rust_toolchain.bzl",
 ])

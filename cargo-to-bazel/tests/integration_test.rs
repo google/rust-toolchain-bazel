@@ -381,3 +381,287 @@ rust_binary(
         ),
     );
 }
+
+#[test]
+fn exports_crate_universe_mode_with_overrides_and_locked() {
+    let out_dir = TempDir::new("cargo-to-bazel-crate-universe");
+
+    let output = Command::new(cargo_to_bazel_bin())
+        .arg("--crate_path")
+        .arg(example_workspace_manifest())
+        .arg("--target_name")
+        .arg("app")
+        .arg("--output_path")
+        .arg(out_dir.path())
+        .arg("--locked")
+        .arg("--crates_bzl")
+        .arg("@rust_toolchain_crates//:crates.bzl")
+        .arg("--default_visibility")
+        .arg("//visibility:public")
+        .arg("--rustc_flag")
+        .arg("--cap-lints=allow")
+        .arg("--rustc_flag=--cfg=bootstrap")
+        .arg("--rustc_env=CFG_RELEASE=1.102.0-nightly")
+        .arg("--rustc_env=EMPTY=")
+        .arg("--rustc_env=KV=a=b")
+        .arg("--compile_data=core_lib=//data:srcs")
+        .arg("--compile_data=unreferenced=//data:unused")
+        .output()
+        .expect("failed to invoke cargo-to-bazel");
+
+    assert!(
+        output.status.success(),
+        "cargo-to-bazel failed with status {:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    // `app` only has local workspace deps, so it should not load `crates.bzl`.
+    assert_eq!(
+        read_build_file(out_dir.path(), "crates/app"),
+        format!(
+            "{EXPECTED_HEADER}\n{}",
+            r#"load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_binary(
+    name = "app",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_env = {
+        "CFG_RELEASE": "1.102.0-nightly",
+        "EMPTY": "",
+        "KV": "a=b",
+    },
+    rustc_flags = [
+        "--cap-lints=allow",
+        "--cfg=bootstrap",
+    ],
+    deps = [
+        "//crates/core_lib:core_lib",
+        "//crates/overlay_lib:overlay_lib",
+    ],
+)
+"#
+        ),
+    );
+
+    // `core_lib` has a local alias and an un-aliased external dep (`external-helper`), so it loads
+    // only `all_crate_deps` and combines it with local `deps`.
+    assert_eq!(
+        read_build_file(out_dir.path(), "crates/core_lib"),
+        format!(
+            "{EXPECTED_HEADER}\n{}",
+            r#"load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rust_toolchain_crates//:crates.bzl", "all_crate_deps")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "core_lib",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = {
+        "//crates/extra_util:extra_util": "renamed_util",
+    },
+    compile_data = [
+        "//data:srcs",
+    ],
+    edition = "2024",
+    proc_macro_deps = [
+        "//crates/macros:macros",
+    ],
+    rustc_env = {
+        "CFG_RELEASE": "1.102.0-nightly",
+        "EMPTY": "",
+        "KV": "a=b",
+    },
+    rustc_flags = [
+        "--cap-lints=allow",
+        "--cfg=bootstrap",
+    ],
+    deps = [
+        "//crates/extra_util:extra_util",
+        "//crates/util_lib:util_lib",
+    ] + all_crate_deps(normal = True),
+)
+"#
+        ),
+    );
+}
+
+#[test]
+fn emits_resolved_crate_features_and_combined_aliases() {
+    let root = TempDir::new("cargo-to-bazel-features-src");
+    let out_dir = TempDir::new("cargo-to-bazel-features-out");
+
+    let ext_dir = root.path().join("ext_pkg");
+    let ws_dir = root.path().join("ws");
+    fs::create_dir_all(ext_dir.join("src")).expect("failed to create ext_pkg/src");
+    fs::create_dir_all(ws_dir.join("crates/consumer/src")).expect("failed to create consumer/src");
+    fs::create_dir_all(ws_dir.join("crates/local_dep/src"))
+        .expect("failed to create local_dep/src");
+
+    fs::write(
+        ext_dir.join("Cargo.toml"),
+        "[package]\nname = \"ext-pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(ext_dir.join("src/lib.rs"), "pub fn ext() -> u32 { 1 }\n").unwrap();
+
+    fs::write(
+        ws_dir.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/consumer\", \"crates/local_dep\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_dir.join("crates/local_dep/Cargo.toml"),
+        "[package]\nname = \"local_dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\nnightly = []\n",
+    )
+    .unwrap();
+    fs::write(ws_dir.join("crates/local_dep/src/lib.rs"), "pub fn loc() -> u32 { 2 }\n").unwrap();
+    fs::write(
+        ws_dir.join("crates/consumer/Cargo.toml"),
+        r#"[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ext_alias = { package = "ext-pkg", path = "../../../ext_pkg" }
+loc_alias = { package = "local_dep", path = "../local_dep" }
+
+[features]
+default = ["nightly"]
+nightly = ["loc_alias/nightly"]
+"#,
+    )
+    .unwrap();
+    fs::write(ws_dir.join("crates/consumer/src/lib.rs"), "pub fn use_both() {}\n").unwrap();
+
+    let output = Command::new(cargo_to_bazel_bin())
+        .arg("--crate_path")
+        .arg(ws_dir.join("Cargo.toml"))
+        .arg("--target_name")
+        .arg("consumer")
+        .arg("--output_path")
+        .arg(out_dir.path())
+        .arg("--crates_bzl")
+        .arg("@rust_toolchain_crates//:crates.bzl")
+        .output()
+        .expect("failed to invoke cargo-to-bazel");
+
+    assert!(
+        output.status.success(),
+        "cargo-to-bazel failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_eq!(
+        read_build_file(out_dir.path(), "crates/local_dep"),
+        format!(
+            "{EXPECTED_HEADER}\n{}",
+            r#"load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "local_dep",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = [
+        "nightly",
+    ],
+    edition = "2024",
+)
+"#
+        ),
+    );
+
+    assert_eq!(
+        read_build_file(out_dir.path(), "crates/consumer"),
+        format!(
+            "{EXPECTED_HEADER}\n{}",
+            r#"load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rust_toolchain_crates//:crates.bzl", "aliases", "all_crate_deps")
+
+rust_library(
+    name = "consumer",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = {
+        "//crates/local_dep:local_dep": "loc_alias",
+    } | aliases(normal = True),
+    crate_features = [
+        "default",
+        "nightly",
+    ],
+    edition = "2024",
+    deps = [
+        "//crates/local_dep:local_dep",
+    ] + all_crate_deps(normal = True),
+)
+"#
+        ),
+    );
+}
+
+#[test]
+fn locked_flag_fails_without_lockfile() {
+    let crate_dir = TempDir::new("cargo-to-bazel-locked-src");
+    let out_dir = TempDir::new("cargo-to-bazel-locked-out");
+
+    fs::write(
+        crate_dir.path().join("Cargo.toml"),
+        "[workspace]\n\n[package]\nname = \"unlocked\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(crate_dir.path().join("src")).unwrap();
+    fs::write(crate_dir.path().join("src/lib.rs"), "").unwrap();
+
+    let output = Command::new(cargo_to_bazel_bin())
+        .arg("--crate_path")
+        .arg(crate_dir.path().join("Cargo.toml"))
+        .arg("--target_name")
+        .arg("unlocked")
+        .arg("--output_path")
+        .arg(out_dir.path())
+        .arg("--locked")
+        .output()
+        .expect("failed to invoke cargo-to-bazel");
+
+    assert!(!output.status.success(), "expected --locked to fail when Cargo.lock is missing");
+    assert!(
+        !crate_dir.path().join("Cargo.lock").exists(),
+        "--locked must not create a Cargo.lock file"
+    );
+}
+
+#[test]
+fn rejects_malformed_and_duplicate_override_flags() {
+    let out_dir = TempDir::new("cargo-to-bazel-bad-flags");
+    let cases: &[&[&str]] = &[
+        &["--rustc_env", "NO_EQUALS"],
+        &["--rustc_env", "=missing_key"],
+        &["--rustc_env", "DUP=1", "--rustc_env", "DUP=2"],
+        &["--compile_data", "NO_EQUALS"],
+        &["--compile_data", "core_lib="],
+        &["--crates_bzl", ""],
+    ];
+
+    for extra_args in cases {
+        let output = Command::new(cargo_to_bazel_bin())
+            .arg("--crate_path")
+            .arg(example_workspace_manifest())
+            .arg("--target_name")
+            .arg("second_root")
+            .arg("--output_path")
+            .arg(out_dir.path())
+            .args(*extra_args)
+            .output()
+            .expect("failed to invoke cargo-to-bazel");
+        assert!(
+            !output.status.success(),
+            "expected failure for args {extra_args:?}, got stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+}

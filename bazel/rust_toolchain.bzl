@@ -14,11 +14,41 @@
 
 """Module extension that overlays `@rust-raw` and runs `cargo-to-bazel`."""
 
-# Default Cargo package names to export via `cargo-to-bazel`. Starts with a
-# zero-dependency leaf compiler crate.
+# Default Cargo package names to export via `cargo-to-bazel`. Covers the
+# 19-crate `rustc_errors` closure plus the manually overlaid `rustc_proc_macro`
+# bridge crate.
 DEFAULT_TARGETS = [
-    "rustc_error_codes",
+    "rustc_errors",
+    "rustc_proc_macro",
 ]
+
+# `crate_universe` macro file providing `all_crate_deps` and `aliases` for
+# `@rust-raw`'s external `crates.io` dependencies.
+_CRATES_BZL = "@rust_toolchain_crates//:crates.bzl"
+
+# Default visibility emitted on generated `BUILD` files so sibling `compiler/*`
+# packages and downstream consumers can depend on exported crates.
+_DEFAULT_VISIBILITY = "//visibility:public"
+
+# Compiler flags applied to generated `rustc` targets:
+#   - `--cap-lints=allow`: match upstream bootstrap/3P behavior so lints in
+#     `rust-lang/rust` do not abort stage-0 builds.
+#   - `--cfg=bootstrap`: select stage-0 bootstrap code paths (matching
+#     `src/bootstrap/src/core/builder/cargo.rs`).
+_DEFAULT_RUSTC_FLAGS = [
+    "--cap-lints=allow",
+    "--cfg=bootstrap",
+]
+
+# Extra `compile_data` labels keyed by Cargo package name for compiler crates
+# that embed files via `include_str!` / `include_bytes!`.
+_PACKAGE_COMPILE_DATA = {
+    # `compiler/rustc_errors/src/codes.rs` embeds `E*.md` descriptions via
+    # `include_str!("../../rustc_error_codes/src/error_codes/E*.md")`.
+    "rustc_errors": [
+        "//compiler/rustc_error_codes/src/error_codes:srcs",
+    ],
+}
 
 _BUILD_FILE_NAMES = ("BUILD", "BUILD.bazel")
 
@@ -274,7 +304,36 @@ _cargo_to_bazel_repository = repository_rule(
     },
 )
 
-def _run_cargo_to_bazel(repository_ctx, manifest_path, gen_root, cargo_target_dir, targets):
+def _read_rustc_release(repository_ctx, src_root):
+    """Reads `@rust-raw`'s `src/version` and formats the nightly `CFG_RELEASE`."""
+    version_path = src_root.get_child("src/version")
+    if version_path.exists and version_path.is_dir:
+        fail("`@rust-raw` src/version is a directory, not a file: {}".format(version_path))
+    repository_ctx.watch(version_path)
+    if not version_path.exists:
+        fail("`@rust-raw` src/version not found at {}".format(version_path))
+    raw_version = repository_ctx.read(version_path).strip()
+    if not raw_version or any([ch in raw_version for ch in ("\n", "\r", " ", "\t")]):
+        fail("`@rust-raw` src/version is invalid at {}: {}".format(version_path, repr(raw_version)))
+    base_version = raw_version.split("-", 1)[0].split("+", 1)[0]
+    parts = base_version.split(".")
+    if len(parts) not in (2, 3) or not all([p.isdigit() and int(p, 10) <= 65535 for p in parts]):
+        fail(
+            "`@rust-raw` src/version does not start with a valid `major.minor[.patch]` version at {}: {}".format(
+                version_path,
+                repr(raw_version),
+            ),
+        )
+    return base_version + "-nightly"
+
+def _default_rustc_env(release):
+    return {
+        "CFG_RELEASE": release,
+        "CFG_RELEASE_CHANNEL": "nightly",
+        "RUSTC_INSTALL_BINDIR": "bin",
+    }
+
+def _run_cargo_to_bazel(repository_ctx, manifest_path, gen_root, cargo_target_dir, targets, rustc_env):
     cargo_bin, rustc_bin = _get_host_rust_tools(repository_ctx)
 
     # Use the logical repository path (without `.realpath`) so Bazel 9's repo
@@ -291,21 +350,32 @@ def _run_cargo_to_bazel(repository_ctx, manifest_path, gen_root, cargo_target_di
         manifest_path,
         "--output_path",
         gen_root,
+        "--locked",
+        "--crates_bzl",
+        _CRATES_BZL,
+        "--default_visibility",
+        _DEFAULT_VISIBILITY,
     ]
+    for flag in _DEFAULT_RUSTC_FLAGS:
+        args.append("--rustc_flag=" + flag)
+    for key in sorted(rustc_env):
+        args.append("--rustc_env={}={}".format(key, rustc_env[key]))
+    for pkg in sorted(_PACKAGE_COMPILE_DATA):
+        for label in _PACKAGE_COMPILE_DATA[pkg]:
+            args.append("--compile_data={}={}".format(pkg, label))
     for target in targets:
         args.extend(["--target_name", target])
 
-    # TODO: Pass `--locked` once `cargo-to-bazel` exposes a flag for it so
-    # `cargo metadata` fails rather than rewriting an out-of-sync `Cargo.lock`
-    # inside `@rust-raw` (an in-sync `Cargo.lock` is left untouched).
-    # Clear RUSTC_*WRAPPER so host wrappers (e.g. sccache) cannot affect
-    # `cargo metadata` when it probes `rustc -vV`.
+    # Clear RUSTC_*WRAPPER and *RUSTFLAGS so host wrappers (e.g. sccache) or
+    # shell rustflags cannot affect `cargo metadata` when it probes `rustc`.
     env = {
         "CARGO": str(cargo_bin),
+        "CARGO_ENCODED_RUSTFLAGS": "",
         "CARGO_TARGET_DIR": str(cargo_target_dir),
         "RUSTC": str(rustc_bin),
         "RUSTC_WORKSPACE_WRAPPER": "",
         "RUSTC_WRAPPER": "",
+        "RUSTFLAGS": "",
     }
 
     repository_ctx.report_progress(
@@ -336,9 +406,13 @@ def _rust_toolchain_repository_impl(repository_ctx):
     src_root = manifest_path.dirname
 
     lockfile_path = src_root.get_child("Cargo.lock")
-    if lockfile_path.exists and not lockfile_path.is_dir:
-        repository_ctx.watch(lockfile_path)
+    if lockfile_path.exists and lockfile_path.is_dir:
+        fail("`@rust-raw` Cargo.lock is a directory, not a file: {}".format(lockfile_path))
+    repository_ctx.watch(lockfile_path)
+    if not lockfile_path.exists:
+        fail("`@rust-raw` Cargo.lock not found at {}".format(lockfile_path))
 
+    rustc_env = _default_rustc_env(_read_rustc_release(repository_ctx, src_root))
     overlay_root = repository_ctx.path(repository_ctx.attr.overlay_anchor).dirname.get_child("rust-overlay")
 
     scratch_dir = repository_ctx.path(_SCRATCH_DIR)
@@ -351,6 +425,7 @@ def _rust_toolchain_repository_impl(repository_ctx):
         gen_root = gen_root,
         cargo_target_dir = cargo_target_dir,
         targets = targets,
+        rustc_env = rustc_env,
     )
     _overlay_directories(
         repository_ctx = repository_ctx,
