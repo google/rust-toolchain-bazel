@@ -12,5 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The copybara release binary requires Java Runtime 21 or greater.
-run --java_runtime_version=remotejdk_21
+# Select the nightly Rust toolchain registered in MODULE.bazel (rules_rust
+# defaults @rules_rust//rust/toolchain/channel to "stable").
+build --@rules_rust//rust/toolchain/channel=nightly

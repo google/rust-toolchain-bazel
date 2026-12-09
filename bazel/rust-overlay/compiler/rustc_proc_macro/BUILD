@@ -12,37 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("//TODO/bazel_rules/rules_rust/rust:defs.bzl", "rust_library")
-load("//TODO/rust_toolchain:defs.bzl", "cfg_environ")
-
-package(
-    default_applicable_licenses = [
-        "//TODO/rust_toolchain:license",
-    ],
-)
-
-exports_files([
-    "BUILD",
-])
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rust_toolchain_crates//:crates.bzl", "all_crate_deps")
 
 rust_library(
     name = "rustc_proc_macro",
-    srcs = ["//TODO/rust_toolchain/library:proc_macro_srcs"],
-    crate_features = ["rustc_internal"],
+    srcs = ["//library/proc_macro:srcs"],
+    crate_root = "//library/proc_macro:src/lib.rs",
     edition = "2024",
-    require_explicit_unstable_features = 0,
-    rustc_env = cfg_environ(
-        CARGO_PKG_NAME = "rustc_proc_macro",
-        CFG_COMPILER_HOST_TRIPLE = "x86_64-unknown-linux-gnu",
-    ),
     rustc_flags = [
         "--cap-lints=allow",
+        "--cfg=bootstrap",
     ],
-    version = "0.0.0",
-    visibility = [
-        "private",
-    ],
-    deps = [
-        "//TODO/rust/rustc_literal_escaper/v0_0_8:rustc_literal_escaper",
-    ],
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
 )

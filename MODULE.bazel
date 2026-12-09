@@ -18,14 +18,93 @@ module(name = "rust-toolchain-bazel")
 # Rust
 ###############################################################################
 
-# We use copybara to generate the Bazel BUILD files for the Rust toolchain.
-# see: https://registry.bazel.build/modules/copybara/
-# TODO: There have been a number of releases to copybara since 2025-07-28, why
-# are those not reflected in the bazel integration?
-bazel_dep(name = "copybara", version = "0.0.0-20250728-6672ce2")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+# Latest nightly in rules_rust 0.75.0's built-in `known_shas.bzl`
+# (DEFAULT_NIGHTLY_VERSION). `@rust-raw`'s `src/stage0` specifies beta
+# 2026-11-10 (same 1.101 cycle); bump with explicit `sha256s` if a compiler
+# crate requires a newer unstable feature.
+RUST_NIGHTLY_VERSION = "nightly/2026-10-15"
+
+# Register a nightly Rust toolchain (compiler/* uses Rust 2024 and unstable
+# flags). Selected via `--@rules_rust//rust/toolchain/channel=nightly` in
+# `.bazelrc`.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = [RUST_NIGHTLY_VERSION],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+# Host cargo/rustc binaries used by the repo extension to bootstrap and run
+# cargo-to-bazel without depending on a system Rust installation.
+rust_host_tools = use_extension("@rules_rust//rust:extensions.bzl", "rust_host_tools")
+rust_host_tools.host_tools(
+    name = "rust_toolchain_host_tools",
+    version = RUST_NIGHTLY_VERSION,
+)
+use_repo(rust_host_tools, "rust_toolchain_host_tools")
+
+# Load a repository for the raw rust-lang/rust checkout, pre-overlay.
 bazel_dep(name = "rust-raw")
 git_override(
     module_name = "rust-raw",
     build_file_content = "# empty",
+    # HEAD of rust-lang/rust `main` as of 2026-12-08.
+    commit = "09e67dfc19331dec967c6496fb1d0f1fee63d825",
+    patch_strip = 1,
+    patches = ["//bazel:rust_raw_module.patch"],
     remote = "https://github.com/rust-lang/rust.git",
 )
+
+# Resolve `@rust-raw`'s external `crates.io` dependencies via `crate_universe`.
+# Use a module-prefixed repo name (`rust_toolchain_crates`, matching
+# `rust_toolchain_host_tools`) rather than `isolate = True`, since
+# `--experimental_isolated_extension_usages` defaults to false in Bazel 8 and 9
+# and would break downstream consumers that do not enable it.
+# `skip_cargo_lockfile_overwrite` preserves `@rust-raw`'s upstream `Cargo.lock`,
+# and `supported_platform_triples` selects the four Tier-1 64-bit Unix host
+# triples instead of rules_rust's default 7-triple `SUPPORTED_PLATFORM_TRIPLES`
+# (which omits `x86_64-apple-darwin` and includes `wasm32-*`, Windows, and
+# NixOS), bounding `cargo tree` host x target feature resolution.
+#
+# `lockfile` keeps the extension reproducible (avoiding `MODULE.bazel.lock`
+# bloat) and is required by `rules_rust` when this module is consumed as a
+# non-root dependency. Re-run with `CARGO_BAZEL_REPIN=true` after updating
+# `RUST_NIGHTLY_VERSION` (which changes the hashed `cargo`/`rustc` versions and
+# triggers a digest mismatch) or `@rust-raw` (updates that only touch
+# `Cargo.lock` or member manifests while leaving root `Cargo.toml` unchanged are
+# not included in `cargo-bazel`'s digest and must be repinned manually).
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "rust_toolchain_crates",
+    cargo_lockfile = "@rust-raw//:Cargo.lock",
+    host_tools = "@rust_toolchain_host_tools",
+    lockfile = "//bazel:cargo-bazel-lock.json",
+    manifests = ["@rust-raw//:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+    supported_platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "rust_toolchain_crates")
+
+# Overlay manual BUILD files and run cargo-to-bazel to produce @rust-toolchain.
+rust_toolchain = use_extension("//bazel:rust_toolchain.bzl", "rust_toolchain")
+rust_toolchain.configure(
+    # Export the 19-crate `rustc_errors` closure (covering external `crates.io`
+    # deps, multi-version crates, `aliases()`, `cfg(...)`-gated deps, local and
+    # external proc macros, `crate_features`, `rustc_env`, `rustc_flags`, and
+    # cross-package `compile_data`) plus the manually overlaid
+    # `rustc_proc_macro` bridge crate.
+    targets = [
+        "rustc_errors",
+        "rustc_proc_macro",
+    ],
+)
+use_repo(rust_toolchain, "rust-toolchain")
